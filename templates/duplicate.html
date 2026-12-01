@@ -1,0 +1,886 @@
+{% extends "base.html" %}
+{% block title %}Duplicate PDF Pages | Duplicar Páginas PDF{% endblock %}
+{% block meta_description %}Duplicate specific pages of a PDF with page preview, and place each copy right after its original. Duplicar páginas de un PDF con vista previa, sin subir el archivo. Ideal para planos y PDFs grandes.{% endblock %}
+{% block extra_css %}
+<style>
+  .preview-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px;max-height:460px;overflow:auto;padding:8px;border:1px solid #eee;border-radius:8px;background:#fafbfc;margin-top:8px}
+  .thumb{cursor:pointer;border:2px solid transparent;border-radius:6px;padding:4px;background:#fff;text-align:center;transition:border .15s,box-shadow .15s,background .15s;user-select:none}
+  .thumb:hover{border-color:#c7d2fe}
+  .thumb.selected{border-color:#4a6cf7;box-shadow:0 0 0 2px rgba(74,108,247,.2);background:#eef2ff}
+  .thumb-canvas{min-height:118px;display:flex;align-items:center;justify-content:center;color:#c3c8d2;font-size:20px;font-weight:600;overflow:hidden}
+  .thumb-canvas canvas{max-width:100%;height:auto;display:block;border-radius:4px;box-shadow:0 1px 4px rgba(0,0,0,.12)}
+  .thumb-num{font-size:12px;color:#666;margin-top:4px}
+  .thumb.selected .thumb-num{color:#4a6cf7;font-weight:600}
+  .folio-grid{display:flex;gap:12px;flex-wrap:wrap}
+  .folio-grid .f{flex:1;min-width:170px}
+  .folio-result{margin-top:12px;font-size:13px;line-height:1.5}
+  .preview-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  .thumb.active-page{box-shadow:0 0 0 2px #f59e0b inset}
+  .viewer{border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;background:#fff;margin-top:8px}
+  .viewer-toolbar{display:flex;align-items:center;gap:6px;padding:8px;background:#f8f9fb;border-bottom:1px solid #eee;flex-wrap:wrap}
+  .viewer-toolbar button{border:1px solid #ddd;background:#fff;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:13px;min-width:30px;color:#333}
+  .viewer-toolbar button:hover:not(:disabled){background:#eef2ff;border-color:#4a6cf7}
+  .viewer-toolbar button:disabled{opacity:.45;cursor:default}
+  .viewer-toolbar .vlabel{font-size:13px;color:#444;font-weight:600}
+  .viewer-toolbar .spacer{flex:1}
+  .viewer-toolbar .mark-btn{background:#4a6cf7;color:#fff;border-color:#4a6cf7;padding:5px 12px;font-weight:500}
+  .viewer-toolbar .mark-btn.on{background:#16a34a;border-color:#16a34a}
+  .viewer-stage{display:flex;justify-content:flex-start;align-items:flex-start;min-height:320px;max-height:74vh;overflow:auto;padding:12px;background:#eef0f4}
+  .viewer-stage canvas{box-shadow:0 2px 12px rgba(0,0,0,.18);border-radius:2px;background:#fff;cursor:grab;margin:auto}
+  .pdf-modal{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.78);display:flex;flex-direction:column}
+  .pdf-modal.hide{display:none}
+  .pdf-modal-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;background:#0f172a;color:#fff;font-size:13px}
+  .pdf-modal-bar span{opacity:.9}
+  .pdf-modal-bar button{background:#ef4444;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+  .pdf-modal iframe{flex:1;width:100%;border:0;background:#fff}
+</style>
+{% endblock %}
+{% block head_scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="container">
+  <h1>Duplicar páginas</h1>
+  <p class="sub">
+    Duplica páginas concretas de un PDF (por ejemplo cuando una página se folió dos veces) y coloca cada copia
+    <strong>justo después de su página original</strong>. Todo se procesa en tu navegador: el archivo no se sube al servidor.
+  </p>
+
+  <div class="info-card">
+    <div class="info-card-row"><span class="label">Cómo funciona / How it works</span></div>
+    <p style="font-size:13px;color:#666;line-height:1.6;margin-top:8px">
+      Usa la vista previa para identificar las páginas, haz clic en las miniaturas para seleccionarlas, o escríbelas
+      manualmente: <b>1-10</b> duplica de la 1 a la 10; <b>1,10</b> duplica solo la 1 y la 10; <b>1,3-7,12</b> combina ambos.
+      Cada copia se inserta inmediatamente después de su original. El PDF no se sube: se procesa en tu dispositivo.
+      / Preview the PDF, click page thumbnails to select, or type the pages manually.
+    </p>
+  </div>
+
+  <div id="alerts"></div>
+
+  <div id="uploadPhase">
+    <div class="upload-zone" id="dropZone">
+      <div class="ic">+</div>
+      <p>Arrastra un PDF aquí o haz clic para seleccionar</p>
+    </div>
+    <input type="file" id="fileInput" accept=".pdf,application/pdf" class="hide">
+  </div>
+
+  <div id="loadingPhase" class="loading hide" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:12px">
+    <div style="display:flex;align-items:center;gap:8px">
+      <div class="spinner"></div>
+      <span id="loadingText">Leyendo PDF…</span>
+    </div>
+    <div class="progress-bar active"><div class="fill" id="loadFill" style="width:0%"></div></div>
+    <div style="font-size:12px;color:#888" id="loadSub"></div>
+  </div>
+
+  <div id="editorPhase" class="hide">
+    <div class="info-card">
+      <div class="row"><span class="label">Documento</span><span class="val" id="fileName">-</span></div>
+      <div class="row"><span class="label">Tamaño</span><span class="val" id="fileSize">-</span></div>
+      <div class="row"><span class="label">Páginas totales</span><span class="val" id="pageCount">-</span></div>
+    </div>
+
+    <div id="bigFileNote" class="alert alert-w" style="display:none"></div>
+
+    <div class="sec">
+      <div class="st">1. Calcular páginas faltantes (opcional)</div>
+      <p class="hint" style="margin-bottom:10px">
+        El foliado suele hacerse de atrás hacia adelante: la <b>última</b> página tiene el folio menor.
+        Ingresa el folio de la primera y de la última página para estimar cuántas páginas faltan.
+      </p>
+      <div class="folio-grid">
+        <div class="f">
+          <label for="folioFirst">Folio de la primera página</label>
+          <input type="number" id="folioFirst" placeholder="Ej: 10934" min="0" inputmode="numeric">
+        </div>
+        <div class="f">
+          <label for="folioLast">Folio de la última página</label>
+          <input type="number" id="folioLast" placeholder="Ej: 10556" min="0" inputmode="numeric">
+        </div>
+      </div>
+      <div id="folioResult" class="folio-result" style="display:none"></div>
+    </div>
+
+    <div class="sec">
+      <div class="st">2. Vista previa y páginas a duplicar</div>
+      <p class="hint" style="margin-bottom:6px">
+        Recorre con <b>‹ ›</b> y usa el <b>zoom</b> para leer el folio en grande. Haz clic en una miniatura para verla y marcarla.
+        Las páginas marcadas (en azul) se duplicarán.
+      </p>
+
+      <div class="viewer">
+        <div class="viewer-toolbar">
+          <button type="button" id="prevPage" title="Página anterior">‹</button>
+          <span class="vlabel" id="viewerLabel">Página 1</span>
+          <button type="button" id="nextPage" title="Página siguiente">›</button>
+          <span class="spacer"></span>
+          <button type="button" id="zoomOut" title="Alejar">−</button>
+          <span class="vlabel" id="zoomLabel">100%</span>
+          <button type="button" id="zoomIn" title="Acercar">+</button>
+          <button type="button" id="btnFit" title="Ajustar a pantalla">Ajustar</button>
+          <button type="button" id="btnNative" title="Abrir el visor del navegador con zoom completo">Visor grande</button>
+          <button type="button" class="mark-btn" id="btnMarkCurrent">Marcar para duplicar</button>
+        </div>
+        <div class="viewer-stage" id="mainViewer">
+          <canvas id="mainCanvas"></canvas>
+        </div>
+      </div>
+
+      <div id="previewGrid" class="preview-grid"></div>
+      <div class="preview-actions">
+        <button type="button" class="btn btn-o" id="btnClearSel">Limpiar selección</button>
+        <span class="hint" id="selInfo" style="margin:0"></span>
+      </div>
+
+      <div class="row" style="margin-top:14px">
+        <div class="f">
+          <label for="pagesInput">Páginas a duplicar</label>
+          <input type="text" id="pagesInput" placeholder="Ej: 1-10  ·  1,10  ·  1,3-7,12" autocomplete="off">
+          <div class="hint">
+            Separa con comas y usa guion para rangos. También puedes seleccionar haciendo clic en las miniaturas.
+          </div>
+        </div>
+      </div>
+      <div class="pg" style="margin-top:12px">
+        <div class="s"><div class="n" id="dupCount">0</div><div class="l">A duplicar</div></div>
+        <div class="s"><div class="n" id="resCount">0</div><div class="l">Total resultante</div></div>
+      </div>
+      <div class="hint" id="pagesHint"></div>
+    </div>
+
+    <button class="btn btn-p" id="btnDup" onclick="duplicar()" disabled>Duplicar páginas</button>
+    <div class="loading" id="loading"><div class="spinner"></div><span id="procText">Procesando...</span></div>
+    <div class="progress-bar" id="procBar"><div class="fill" id="procFill" style="width:0%"></div></div>
+  </div>
+
+  <div id="resultPhase" class="hide">
+    <div class="result-card">
+      <div class="label">Páginas duplicadas</div>
+      <div class="big" id="resultDup">0</div>
+      <div class="label" style="margin-top:4px;" id="resultDetail">-</div>
+      <button class="btn btn-g" id="btnDwl" style="margin-top:16px;">Descargar PDF</button>
+      <button class="btn btn-o" onclick="resetear()" style="margin-top:8px;">Duplicar en otro PDF</button>
+    </div>
+  </div>
+</div>
+
+<div id="pdfModal" class="pdf-modal hide">
+  <div class="pdf-modal-bar">
+    <span>Visor grande · usa el zoom del visor del navegador para leer el folio con detalle</span>
+    <button type="button" id="pdfModalClose">Cerrar ✕</button>
+  </div>
+  <iframe id="pdfFrame" title="Visor PDF"></iframe>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+  const dropZone = document.getElementById('dropZone');
+  const fileInput = document.getElementById('fileInput');
+  const uploadPhase = document.getElementById('uploadPhase');
+  const loadingPhase = document.getElementById('loadingPhase');
+  const editorPhase = document.getElementById('editorPhase');
+  const resultPhase = document.getElementById('resultPhase');
+  const pagesInput = document.getElementById('pagesInput');
+  const btnDup = document.getElementById('btnDup');
+  const btnDwl = document.getElementById('btnDwl');
+  const btnClearSel = document.getElementById('btnClearSel');
+  const procText = document.getElementById('procText');
+  const previewGrid = document.getElementById('previewGrid');
+  const mainCanvas = document.getElementById('mainCanvas');
+  const mainViewer = document.getElementById('mainViewer');
+  const viewerLabel = document.getElementById('viewerLabel');
+  const zoomLabel = document.getElementById('zoomLabel');
+  const btnMarkCurrent = document.getElementById('btnMarkCurrent');
+
+  let pdfDoc = null;
+  let currentFile = null;
+  let totalPages = 0;
+  let selected = new Set();
+  let previewPage = 1;
+  let zoom = 1;
+  let mainRenderTask = null;
+  let observer = null;
+  let downloadUrl = null;
+  let viewerUrl = null;
+  let resultName = 'pdf_duplicado.pdf';
+
+  let renderQueue = [];
+  let activeRenders = 0;
+  const MAX_CONCURRENT = 2;
+
+  const hasPdfLib = typeof PDFLib !== 'undefined' && PDFLib.PDFDocument;
+
+  dropZone.addEventListener('click', () => fileInput.click());
+  dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+  dropZone.addEventListener('drop', e => {
+    e.preventDefault();
+    dropZone.classList.remove('dragover');
+    if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
+  });
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files.length) loadFile(fileInput.files[0]);
+    fileInput.value = '';
+  });
+
+  pagesInput.addEventListener('input', () => updatePreview());
+  btnClearSel.addEventListener('click', () => {
+    selected = new Set();
+    pagesInput.value = '';
+    updatePreview();
+  });
+
+  function fmtSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    const units = ['KB', 'MB', 'GB'];
+    let i = -1;
+    do { bytes /= 1024; i++; } while (bytes >= 1024 && i < units.length - 1);
+    return bytes.toFixed(bytes >= 10 ? 0 : 1) + ' ' + units[i];
+  }
+
+  function al(msg, type) {
+    const el = document.createElement('div');
+    el.className = 'toast toast-' + type;
+    el.textContent = msg;
+    const box = document.getElementById('toast');
+    if (box) {
+      box.appendChild(el);
+      setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 5000);
+    }
+  }
+
+  function tick() {
+    return new Promise(resolve => setTimeout(resolve, 40));
+  }
+
+  function compressRanges(pages) {
+    if (!pages.length) return '';
+    const parts = [];
+    let start = pages[0];
+    let prev = pages[0];
+    for (let i = 1; i < pages.length; i++) {
+      const p = pages[i];
+      if (p === prev + 1) {
+        prev = p;
+      } else {
+        parts.push(start === prev ? String(start) : start + '-' + prev);
+        start = prev = p;
+      }
+    }
+    parts.push(start === prev ? String(start) : start + '-' + prev);
+    return parts.join(', ');
+  }
+
+  function parsePages(str, total) {
+    const raw = str.split(',').map(s => s.trim()).filter(Boolean);
+    if (!raw.length) return { pages: [], error: '' };
+    const set = new Set();
+
+    for (const part of raw) {
+      if (part.includes('-')) {
+        const chunks = part.split('-');
+        if (chunks.length !== 2) return { pages: [], error: 'Rango inválido: "' + part + '"' };
+        const a = Number(chunks[0].trim());
+        const b = Number(chunks[1].trim());
+        if (!Number.isInteger(a) || !Number.isInteger(b)) {
+          return { pages: [], error: 'Rango inválido: "' + part + '"' };
+        }
+        const start = Math.min(a, b);
+        const end = Math.max(a, b);
+        if (start < 1) return { pages: [], error: 'Las páginas empiezan en 1.' };
+        if (end > total) return { pages: [], error: 'La página ' + end + ' supera el total (' + total + ').' };
+        for (let p = start; p <= end; p++) set.add(p);
+      } else {
+        const p = Number(part);
+        if (!Number.isInteger(p)) return { pages: [], error: 'Número inválido: "' + part + '"' };
+        if (p < 1) return { pages: [], error: 'Las páginas empiezan en 1.' };
+        if (p > total) return { pages: [], error: 'La página ' + p + ' supera el total (' + total + ').' };
+        set.add(p);
+      }
+    }
+
+    const pages = [...set].sort((a, b) => a - b);
+    return { pages, error: '' };
+  }
+
+  function destroyPreview() {
+    if (observer) { observer.disconnect(); observer = null; }
+    renderQueue = [];
+    if (mainRenderTask) { try { mainRenderTask.cancel(); } catch (e) {} mainRenderTask = null; }
+    if (previewGrid) previewGrid.innerHTML = '';
+    if (mainCanvas) {
+      try {
+        const ctx = mainCanvas.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, mainCanvas.width, mainCanvas.height);
+        mainCanvas.width = 1;
+        mainCanvas.height = 1;
+        mainCanvas.style.width = '';
+        mainCanvas.style.height = '';
+      } catch (e) {}
+    }
+    if (pdfDoc) {
+      try { pdfDoc.destroy(); } catch (e) {}
+      pdfDoc = null;
+    }
+    previewPage = 1;
+    zoom = 1;
+  }
+
+  function resetVisual() {
+    editorPhase.classList.add('hide');
+    resultPhase.classList.add('hide');
+    loadingPhase.classList.add('hide');
+    loadingPhase.classList.remove('active');
+    uploadPhase.classList.remove('hide');
+    document.getElementById('bigFileNote').style.display = 'none';
+    pagesInput.value = '';
+    selected = new Set();
+    btnDup.disabled = true;
+    btnDup.textContent = 'Duplicar páginas';
+    document.getElementById('procBar').classList.remove('active');
+    document.getElementById('procFill').style.width = '0%';
+    document.getElementById('loading').classList.remove('active');
+    document.getElementById('folioResult').style.display = 'none';
+    document.getElementById('folioFirst').value = '';
+    document.getElementById('folioLast').value = '';
+  }
+
+  function closeNativeViewer(revoke) {
+    const modal = document.getElementById('pdfModal');
+    if (modal) modal.classList.add('hide');
+    if (revoke) {
+      const frame = document.getElementById('pdfFrame');
+      if (frame) frame.removeAttribute('src');
+      if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; }
+    }
+  }
+
+  function openNativeViewer() {
+    if (!currentFile) return;
+    const frame = document.getElementById('pdfFrame');
+    if (!frame) return;
+    if (!viewerUrl) viewerUrl = URL.createObjectURL(currentFile);
+    if (frame.getAttribute('src') !== viewerUrl) frame.src = viewerUrl;
+    document.getElementById('pdfModal').classList.remove('hide');
+  }
+
+  function resetear() {
+    if (downloadUrl) { URL.revokeObjectURL(downloadUrl); downloadUrl = null; }
+    closeNativeViewer(true);
+    destroyPreview();
+    currentFile = null;
+    totalPages = 0;
+    resetVisual();
+    updatePreview();
+  }
+
+  async function loadFile(file) {
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      al('Selecciona un archivo PDF', 'e');
+      return;
+    }
+    if (typeof pdfjsLib === 'undefined') {
+      al('No se pudo cargar el visor PDF (pdf.js). Revisa tu conexión y recarga la página.', 'e');
+      return;
+    }
+
+    if (downloadUrl) { URL.revokeObjectURL(downloadUrl); downloadUrl = null; }
+    closeNativeViewer(true);
+    destroyPreview();
+    currentFile = file;
+    totalPages = 0;
+    selected = new Set();
+
+    editorPhase.classList.add('hide');
+    resultPhase.classList.add('hide');
+    uploadPhase.classList.add('hide');
+    loadingPhase.classList.remove('hide');
+    loadingPhase.classList.add('active');
+
+    const loadingText = document.getElementById('loadingText');
+    const loadFill = document.getElementById('loadFill');
+    const loadSub = document.getElementById('loadSub');
+
+    try {
+      loadingText.textContent = 'Leyendo archivo del disco…';
+      loadSub.textContent = 'Paso 1/2 · ' + file.name + ' (' + fmtSize(file.size) + ')';
+      loadFill.style.width = '15%';
+      await tick();
+
+      const buf = await file.arrayBuffer();
+      if (buf.byteLength === 0) throw new Error('El archivo está vacío (0 bytes).');
+
+      loadingText.textContent = 'Analizando PDF y preparando vista previa…';
+      loadSub.textContent = 'Paso 2/2 · En archivos grandes (500 MB–1 GB) esto puede tardar. Las miniaturas se cargan al desplazarte.';
+      loadFill.style.width = '45%';
+      await tick();
+
+      pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+      totalPages = pdfDoc.numPages;
+      if (!totalPages || totalPages < 1) throw new Error('El PDF no contiene páginas.');
+
+      loadFill.style.width = '100%';
+      loadSub.textContent = 'Listo.';
+
+      document.getElementById('fileName').textContent = file.name;
+      document.getElementById('fileSize').textContent = fmtSize(file.size);
+      document.getElementById('pageCount').textContent = totalPages + ' página' + (totalPages !== 1 ? 's' : '');
+      document.getElementById('folioFirst').value = '';
+      document.getElementById('folioLast').value = '';
+      document.getElementById('folioResult').style.display = 'none';
+      pagesInput.value = '';
+
+      const bigNote = document.getElementById('bigFileNote');
+      if (file.size >= 250 * 1024 * 1024) {
+        bigNote.style.display = '';
+        bigNote.textContent = 'Archivo grande (' + fmtSize(file.size) + '). La vista previa y el proceso se hacen en tu navegador y pueden consumir bastante RAM. No cierres ni recargues la pestaña durante el procesamiento.';
+      } else {
+        bigNote.style.display = 'none';
+      }
+
+      loadingPhase.classList.add('hide');
+      loadingPhase.classList.remove('active');
+      editorPhase.classList.remove('hide');
+
+      previewPage = 1;
+      zoom = 1;
+      buildPreview(totalPages);
+      updatePreview();
+      await renderMain();
+    } catch (err) {
+      destroyPreview();
+      currentFile = null;
+      totalPages = 0;
+      al('No se pudo leer el PDF: ' + (err && err.message ? err.message : err), 'e');
+      resetVisual();
+    }
+  }
+
+  function buildPreview(numPages) {
+    previewGrid.innerHTML = '';
+    observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          observer.unobserve(entry.target);
+          enqueueThumb(Number(entry.target.dataset.page), entry.target);
+        }
+      }
+    }, { root: null, rootMargin: '800px', threshold: 0.01 });
+
+    const frag = document.createDocumentFragment();
+    const cells = [];
+    for (let i = 1; i <= numPages; i++) {
+      const cell = document.createElement('div');
+      cell.className = 'thumb' + (selected.has(i) ? ' selected' : '') + (i === previewPage ? ' active-page' : '');
+      cell.dataset.page = String(i);
+      cell.innerHTML = '<div class="thumb-canvas"><span>' + i + '</span></div><div class="thumb-num">Pág. ' + i + '</div>';
+      cell.addEventListener('click', () => togglePage(i));
+      frag.appendChild(cell);
+      cells.push(cell);
+    }
+    previewGrid.appendChild(frag);
+
+    const eager = Math.min(6, numPages);
+    for (let i = 0; i < eager; i++) enqueueThumb(i + 1, cells[i]);
+    for (let i = eager; i < numPages; i++) observer.observe(cells[i]);
+  }
+
+  function enqueueThumb(pageNum, cell) {
+    renderQueue.push({ pageNum, cell });
+    pumpRenders();
+  }
+
+  function pumpRenders() {
+    while (activeRenders < MAX_CONCURRENT && renderQueue.length) {
+      const job = renderQueue.shift();
+      activeRenders++;
+      renderThumb(job.pageNum, job.cell).finally(() => { activeRenders--; pumpRenders(); });
+    }
+  }
+
+  async function renderThumb(pageNum, cell) {
+    if (!pdfDoc) return;
+    try {
+      const page = await pdfDoc.getPage(pageNum);
+      if (!pdfDoc) return;
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(104 / base.width, 138 / base.height);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const holder = cell.querySelector('.thumb-canvas');
+      if (holder) { holder.innerHTML = ''; holder.appendChild(canvas); }
+      if (selected.has(pageNum)) cell.classList.add('selected');
+      if (pageNum === previewPage) cell.classList.add('active-page');
+    } catch (e) {
+      const holder = cell.querySelector('.thumb-canvas');
+      if (holder) holder.innerHTML = '<span style="color:#dc2626;font-size:11px">—</span>';
+    }
+  }
+
+  function togglePage(pageNum) {
+    if (selected.has(pageNum)) selected.delete(pageNum);
+    else selected.add(pageNum);
+    previewPage = pageNum;
+    pagesInput.value = compressRanges([...selected].sort((a, b) => a - b));
+    updatePreview();
+    renderMain();
+  }
+
+  function applySelectionClasses() {
+    const cells = previewGrid.querySelectorAll('.thumb');
+    for (const cell of cells) {
+      const n = Number(cell.dataset.page);
+      cell.classList.toggle('selected', selected.has(n));
+      cell.classList.toggle('active-page', n === previewPage);
+    }
+  }
+
+  function updateMainToolbar() {
+    if (!totalPages) return;
+    viewerLabel.textContent = 'Página ' + previewPage + ' de ' + totalPages;
+    zoomLabel.textContent = Math.round(zoom * 100) + '%';
+    const isSel = selected.has(previewPage);
+    btnMarkCurrent.classList.toggle('on', isSel);
+    btnMarkCurrent.textContent = isSel ? 'Quitar de duplicados' : 'Marcar para duplicar';
+    const prev = document.getElementById('prevPage');
+    const next = document.getElementById('nextPage');
+    if (prev) prev.disabled = previewPage <= 1;
+    if (next) next.disabled = previewPage >= totalPages;
+    const cells = previewGrid.querySelectorAll('.thumb');
+    for (const cell of cells) {
+      cell.classList.toggle('active-page', Number(cell.dataset.page) === previewPage);
+    }
+  }
+
+  function setPreviewPage(n) {
+    if (!totalPages) return;
+    previewPage = Math.min(totalPages, Math.max(1, n));
+    updateMainToolbar();
+    renderMain();
+  }
+
+  function captureViewCenter() {
+    const r = mainViewer;
+    if (!r) return null;
+    return {
+      cx: r.scrollWidth > r.clientWidth ? (r.scrollLeft + r.clientWidth / 2) / r.scrollWidth : 0.5,
+      cy: r.scrollHeight > r.clientHeight ? (r.scrollTop + r.clientHeight / 2) / r.scrollHeight : 0.5
+    };
+  }
+
+  function restoreViewCenter(v) {
+    if (!v || !mainViewer) return;
+    const r = mainViewer;
+    r.scrollLeft = v.cx * r.scrollWidth - r.clientWidth / 2;
+    r.scrollTop = v.cy * r.scrollHeight - r.clientHeight / 2;
+  }
+
+  async function renderMain() {
+    if (!pdfDoc || !mainCanvas || !mainViewer) return;
+    if (mainRenderTask) { try { mainRenderTask.cancel(); } catch (e) {} mainRenderTask = null; }
+    const prev = captureViewCenter();
+    try {
+      const page = await pdfDoc.getPage(previewPage);
+      if (!pdfDoc) return;
+      const availW = Math.max(240, mainViewer.clientWidth - 28);
+      const availH = Math.max(320, Math.round(window.innerHeight * 0.68));
+      const base = page.getViewport({ scale: 1 });
+      const fit = Math.min(availW / base.width, availH / base.height);
+      let scale = fit * zoom;
+      const baseArea = base.width * base.height;
+      const MAX_AREA = 42e6;
+      if (baseArea * scale * scale > MAX_AREA) scale = Math.sqrt(MAX_AREA / baseArea);
+      let dpr = scale < 1.2 ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+      const viewport = page.getViewport({ scale });
+      let cw = Math.max(1, Math.floor(viewport.width * dpr));
+      let ch = Math.max(1, Math.floor(viewport.height * dpr));
+      const MAX_DIM = 16000;
+      if (cw > MAX_DIM || ch > MAX_DIM) {
+        const f = Math.min(MAX_DIM / cw, MAX_DIM / ch);
+        cw = Math.max(1, Math.floor(cw * f));
+        ch = Math.max(1, Math.floor(ch * f));
+        dpr = dpr * f;
+      }
+      mainCanvas.width = cw;
+      mainCanvas.height = ch;
+      mainCanvas.style.width = Math.floor(viewport.width) + 'px';
+      mainCanvas.style.height = Math.floor(viewport.height) + 'px';
+      const ctx = mainCanvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, mainCanvas.width, mainCanvas.height);
+      restoreViewCenter(prev);
+      const params = { canvasContext: ctx, viewport };
+      if (Math.abs(dpr - 1) > 0.01) params.transform = [dpr, 0, 0, dpr, 0, 0];
+      const task = page.render(params);
+      mainRenderTask = task;
+      await task.promise;
+      mainRenderTask = null;
+      restoreViewCenter(prev);
+    } catch (e) {
+      if (e && e.name === 'RenderingCancelledException') return;
+    }
+    updateMainToolbar();
+  }
+
+  function calcFolios() {
+    const firstEl = document.getElementById('folioFirst');
+    const lastEl = document.getElementById('folioLast');
+    const box = document.getElementById('folioResult');
+    if (!firstEl.value.trim() || !lastEl.value.trim()) { box.style.display = 'none'; return; }
+    const a = Number(firstEl.value);
+    const b = Number(lastEl.value);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0) { box.style.display = 'none'; return; }
+
+    const high = Math.max(a, b);
+    const low = Math.min(a, b);
+    const expected = high - low + 1;
+    const diff = expected - totalPages;
+
+    let cls;
+    let html;
+    if (diff > 0) {
+      cls = 'alert alert-w';
+      html = 'Según los folios (' + firstEl.value + ' y ' + lastEl.value + ') deberían haber <b>' + expected + '</b> páginas, pero el PDF tiene <b>' + totalPages + '</b>.<br><b>Te faltan duplicar ' + diff + ' página' + (diff !== 1 ? 's' : '') + '.</b>';
+    } else if (diff === 0) {
+      cls = 'alert alert-s';
+      html = 'Los folios coinciden con el PDF: <b>' + totalPages + '</b> páginas esperadas y ' + totalPages + ' en el documento. <b>No faltan páginas.</b>';
+    } else {
+      const extra = Math.abs(diff);
+      cls = 'alert alert-i';
+      html = 'Según los folios deberían haber <b>' + expected + '</b> páginas y el PDF tiene <b>' + totalPages + '</b>.<br>Hay <b>' + extra + ' página' + (extra !== 1 ? 's' : '') + ' más</b> que el rango de folios indicado.';
+    }
+
+    box.className = 'folio-result ' + cls;
+    box.innerHTML = html;
+    box.style.display = '';
+  }
+
+  function updatePreview() {
+    const dupCountEl = document.getElementById('dupCount');
+    const resCountEl = document.getElementById('resCount');
+    const hint = document.getElementById('pagesHint');
+    const selInfo = document.getElementById('selInfo');
+
+    if (!pagesInput.value.trim()) {
+      selected = new Set();
+      applySelectionClasses();
+      dupCountEl.textContent = '0';
+      resCountEl.textContent = totalPages || '0';
+      hint.style.color = '';
+      hint.textContent = '';
+      selInfo.textContent = '';
+      btnDup.disabled = true;
+      updateMainToolbar();
+      return;
+    }
+
+    const parsed = parsePages(pagesInput.value, totalPages);
+    if (parsed.error) {
+      dupCountEl.textContent = '0';
+      resCountEl.textContent = '—';
+      hint.style.color = '#dc2626';
+      hint.textContent = parsed.error;
+      btnDup.disabled = true;
+      updateMainToolbar();
+      return;
+    }
+
+    selected = new Set(parsed.pages);
+    applySelectionClasses();
+
+    hint.style.color = '';
+    hint.innerHTML = 'Se duplicarán las páginas: <b>' + compressRanges(parsed.pages) + '</b>. Cada copia irá justo después de la original.';
+    dupCountEl.textContent = parsed.pages.length;
+    resCountEl.textContent = totalPages + parsed.pages.length;
+    selInfo.textContent = parsed.pages.length + ' página' + (parsed.pages.length !== 1 ? 's' : '') + ' seleccionada' + (parsed.pages.length !== 1 ? 's' : '');
+    btnDup.disabled = false;
+    updateMainToolbar();
+  }
+
+  async function duplicar() {
+    if (!currentFile) return;
+    if (!hasPdfLib) {
+      al('No se pudo cargar el procesador PDF (pdf-lib). Revisa tu conexión y recarga la página.', 'e');
+      return;
+    }
+
+    const parsed = parsePages(pagesInput.value, totalPages);
+    if (parsed.error) { al(parsed.error, 'e'); return; }
+    if (!parsed.pages.length) { al('Selecciona al menos una página para duplicar.', 'e'); return; }
+
+    const pages = parsed.pages;
+    const dupSet = new Set(pages);
+    const expectedTotal = totalPages;
+
+    btnDup.disabled = true;
+    btnDup.textContent = 'Procesando...';
+    const loading = document.getElementById('loading');
+    const procBar = document.getElementById('procBar');
+    const procFill = document.getElementById('procFill');
+    loading.classList.add('active');
+    procBar.classList.add('active');
+
+    let srcDoc = null;
+
+    try {
+      procText.textContent = 'Liberando vista previa…';
+      procFill.style.width = '8%';
+      await tick();
+      destroyPreview();
+
+      procText.textContent = 'Volviendo a leer el PDF…';
+      procFill.style.width = '15%';
+      await tick();
+      const buf = await currentFile.arrayBuffer();
+      if (buf.byteLength === 0) throw new Error('El archivo está vacío.');
+
+      procText.textContent = 'Analizando PDF…';
+      procFill.style.width = '25%';
+      await tick();
+      srcDoc = await PDFLib.PDFDocument.load(buf, {
+        ignoreEncryption: true,
+        updateMetadata: false,
+        throwOnInvalidObject: false
+      });
+
+      const libTotal = srcDoc.getPageCount();
+      if (!libTotal || libTotal < 1) throw new Error('El PDF no contiene páginas.');
+      if (libTotal !== expectedTotal) {
+        const reparsed = parsePages(pagesInput.value, libTotal);
+        if (reparsed.error) throw new Error(reparsed.error);
+        pages.length = 0;
+        for (const p of reparsed.pages) { pages.push(p); dupSet.add(p); }
+      }
+
+      procText.textContent = 'Preparando orden de páginas…';
+      procFill.style.width = '35%';
+      await tick();
+
+      const order = [];
+      for (let i = 0; i < libTotal; i++) {
+        order.push(i);
+        if (dupSet.has(i + 1)) order.push(i);
+      }
+
+      procText.textContent = 'Duplicando páginas (esto puede tardar)…';
+      procFill.style.width = '45%';
+      await tick();
+
+      const out = await PDFLib.PDFDocument.create();
+      const copied = await out.copyPages(srcDoc, order);
+
+      srcDoc = null;
+
+      procFill.style.width = '70%';
+      procText.textContent = 'Ensamblando PDF…';
+      await tick();
+      for (const page of copied) out.addPage(page);
+
+      procFill.style.width = '85%';
+      procText.textContent = 'Guardando PDF…';
+      await tick();
+
+      const bytes = await out.save();
+      procFill.style.width = '100%';
+
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = URL.createObjectURL(blob);
+      resultName = currentFile.name.replace(/\.pdf$/i, '') + '_duplicado.pdf';
+
+      editorPhase.classList.add('hide');
+      resultPhase.classList.remove('hide');
+      document.getElementById('resultDup').textContent = String(pages.length);
+      document.getElementById('resultDetail').textContent =
+        'Páginas: ' + compressRanges(pages) +
+        ' · Total resultante: ' + (libTotal + pages.length) + ' páginas' +
+        ' · Tamaño: ' + fmtSize(blob.size);
+
+      al('PDF generado correctamente. Pulsa "Descargar PDF".', 's');
+    } catch (err) {
+      if (srcDoc) { try { srcDoc = null; } catch (e) {} }
+      al('Error al duplicar páginas: ' + (err && err.message ? err.message : err), 'e');
+      if (currentFile) {
+        try { await loadFile(currentFile); } catch (e) {}
+      }
+    } finally {
+      loading.classList.remove('active');
+      procBar.classList.remove('active');
+      procFill.style.width = '0%';
+      btnDup.disabled = false;
+      btnDup.textContent = 'Duplicar páginas';
+    }
+  }
+
+  document.getElementById('folioFirst').addEventListener('input', calcFolios);
+  document.getElementById('folioLast').addEventListener('input', calcFolios);
+
+  document.getElementById('prevPage').addEventListener('click', () => setPreviewPage(previewPage - 1));
+  document.getElementById('nextPage').addEventListener('click', () => setPreviewPage(previewPage + 1));
+
+  function applyZoom(z) {
+    zoom = Math.min(8, Math.max(0.5, z));
+    updateMainToolbar();
+    renderMain();
+  }
+  document.getElementById('zoomIn').addEventListener('click', () => applyZoom(zoom * 1.3));
+  document.getElementById('zoomOut').addEventListener('click', () => applyZoom(zoom / 1.3));
+  document.getElementById('btnFit').addEventListener('click', () => applyZoom(1));
+  document.getElementById('btnNative').addEventListener('click', openNativeViewer);
+  document.getElementById('pdfModalClose').addEventListener('click', () => closeNativeViewer(false));
+
+  mainViewer.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    applyZoom(zoom * (e.deltaY < 0 ? 1.15 : 0.87));
+  }, { passive: false });
+
+  let dragging = false;
+  let dragStart = null;
+  mainViewer.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    dragStart = { x: e.clientX, y: e.clientY, l: mainViewer.scrollLeft, t: mainViewer.scrollTop };
+    mainViewer.style.cursor = 'grabbing';
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging || !dragStart) return;
+    mainViewer.scrollLeft = dragStart.l - (e.clientX - dragStart.x);
+    mainViewer.scrollTop = dragStart.t - (e.clientY - dragStart.y);
+  });
+  window.addEventListener('mouseup', () => { dragging = false; dragStart = null; mainViewer.style.cursor = ''; });
+
+  document.addEventListener('keydown', (e) => {
+    if (editorPhase.classList.contains('hide')) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setPreviewPage(previewPage - 1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); setPreviewPage(previewPage + 1); }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); applyZoom(zoom * 1.3); }
+    if (e.key === '-') { e.preventDefault(); applyZoom(zoom / 1.3); }
+  });
+
+  btnMarkCurrent.addEventListener('click', () => { if (totalPages) togglePage(previewPage); });
+
+  btnDwl.addEventListener('click', () => {
+    if (!downloadUrl) return;
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = resultName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  });
+</script>
+{% endblock %}

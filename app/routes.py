@@ -337,6 +337,10 @@ def init_routes(app):
                       original_filename=pdf_file.filename)
             return jsonify({'error': f'Error: {str(e)}'}), 500
 
+    @app.route('/duplicate')
+    def duplicate_page():
+        return render_template('duplicate.html')
+
     @app.route('/reorder')
     def reorder_page():
         return render_template('reorder.html')
